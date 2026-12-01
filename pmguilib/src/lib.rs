@@ -27,6 +27,8 @@ mod pmguilib {
         pub points: usize,
         #[pyo3(get)]
         pub lifes: usize,
+        #[pyo3(get)]
+        pub privileges: Privileges,
     }
 
     #[pymethods]
@@ -35,14 +37,23 @@ mod pmguilib {
 
         /// # add_task
         /// This function adds a task, state is false by default.
-        pub fn add_task(&mut self, name: &str, reward: usize) {
-            self.tasks.push(Task::new(name, reward));
+        /// If there are too few privileges for that, returns false
+        pub fn add_task(&mut self, name: &str, reward: usize) -> bool {
+            if self.privileges.is_admin || self.privileges.manage_tasks {
+                self.tasks.push(Task::new(name, reward));
+                true
+            } else {
+                false
+            }
         }
 
         /// # remove_task
         /// Reqires a task id. If a task is not found this will return false
+        /// If there are too few privileges for that, returns false
         pub fn remove_task(&mut self, task_id: usize) -> bool {
-            if self.tasks.len() > task_id {
+            if self.tasks.len() > task_id
+                && (self.privileges.is_admin || self.privileges.manage_tasks)
+            {
                 self.tasks.remove(task_id);
                 true
             } else {
@@ -53,14 +64,49 @@ mod pmguilib {
         /// # change_task
         /// This function changes a task state. If task is not completed it will be set to completed, if not it will be set not completed.
         /// If a task not found, it will return false
+        /// If there are too few privileges for that, gets pending state
         pub fn change_task(&mut self, task_id: usize) -> bool {
+            let privileges = if self.privileges.is_admin || self.privileges.complete_tasks {
+                true
+            } else {
+                false
+            };
+
             match self.tasks.get_mut(task_id) {
                 Some(t) => {
-                    t.state = !t.state;
-                    if t.state {
-                        self.points += t.reward;
+                    if t.state == TaskState::NotCompleted {
+                        if privileges {
+                            t.state = TaskState::Completed;
+                            self.points += t.reward;
+                        } else {
+                            t.state = TaskState::Pending;
+                        }
+                    } else if t.state == TaskState::Completed {
+                        t.state = TaskState::NotCompleted;
                     }
+
                     true
+                }
+                None => false,
+            }
+        }
+
+        /// # accept_task
+        /// Accept task, if it is pending
+        /// If not found/not pending/not eneugh privileges return's true. Otherwise false
+        pub fn accept_task(&mut self, task_id: usize) -> bool {
+            if !self.privileges.manage_shop || !self.privileges.is_admin {
+                return false;
+            }
+            match self.tasks.get_mut(task_id) {
+                Some(t) => {
+                    if t.state == TaskState::Pending {
+                        self.points += t.reward;
+                        t.state = TaskState::Completed;
+                        true
+                    } else {
+                        false
+                    }
                 }
                 None => false,
             }
@@ -76,13 +122,22 @@ mod pmguilib {
 
         /// # add_item
         /// This function adds an item
-        pub fn add_item(&mut self, name: &str, price: usize) {
+        /// If there are too few privileges for that, returns false
+        pub fn add_item(&mut self, name: &str, price: usize) -> bool {
+            if !self.privileges.manage_shop && !self.privileges.is_admin {
+                return false;
+            }
             self.shop.push(Item::new(name, price));
+            true
         }
 
         /// # remove_item
         /// Reqires a item id. If a item is not found it will return false
+        /// If there are too few privileges for that, returns false
         pub fn remove_item(&mut self, item_id: usize) -> bool {
+            if !self.privileges.manage_shop && !self.privileges.is_admin {
+                return false;
+            }
             if self.shop.len() > item_id {
                 self.shop.remove(item_id);
                 true
@@ -114,13 +169,22 @@ mod pmguilib {
 
         /// # add_penalty
         /// This function adds a penalty
-        pub fn add_penalty(&mut self, name: &str, points: usize) {
+        /// If there are too few privileges for that, returns false
+        pub fn add_penalty(&mut self, name: &str, points: usize) -> bool {
+            if !self.privileges.manage_shop && !self.privileges.is_admin {
+                return false;
+            }
             self.penalties.push(Item::new(name, points));
+            true
         }
 
         /// # remove_penalty
         /// Reqires a item id. If a item is not found it will return false
+        /// If there are too few privileges for that, returns false
         pub fn remove_penalty(&mut self, item_id: usize) -> bool {
+            if !self.privileges.manage_shop && !self.privileges.is_admin {
+                return false;
+            }
             if self.penalties.len() > item_id {
                 self.penalties.remove(item_id);
                 true
@@ -158,6 +222,7 @@ mod pmguilib {
                 penalties: vec![],
                 points: 0,
                 lifes: 3,
+                privileges: Privileges::alone(),
             }
         }
 
@@ -227,7 +292,7 @@ mod pmguilib {
         #[pyo3(get)]
         pub name: String,
         #[pyo3(get)]
-        pub state: bool,
+        pub state: TaskState,
         #[pyo3(get)]
         pub reward: usize,
     }
@@ -236,10 +301,20 @@ mod pmguilib {
         pub fn new(name: &str, reward: usize) -> Self {
             Self {
                 name: name.to_string(),
-                state: false,
+                state: TaskState::NotCompleted,
                 reward,
             }
         }
+    }
+
+    /// # TaskState
+    /// Contains current task state
+    #[pyclass(from_py_object)]
+    #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+    pub enum TaskState {
+        NotCompleted,
+        Pending,
+        Completed,
     }
 
     /// # Item
@@ -273,5 +348,44 @@ mod pmguilib {
         Ok,
         NotFound,
         LifeConsumed,
+    }
+
+    /// # Privileges
+    /// Here are admin password and all user privileges.
+    #[pyclass(skip_from_py_object)]
+    #[derive(Debug, Clone, Deserialize, Serialize)]
+    pub struct Privileges {
+        #[pyo3(get)]
+        pub is_admin: bool,
+        #[pyo3(get)]
+        pub password: Option<String>,
+        #[pyo3(get)]
+        pub manage_tasks: bool,
+        #[pyo3(get)]
+        pub complete_tasks: bool,
+        #[pyo3(get)]
+        pub manage_shop: bool,
+        #[pyo3(get)]
+        pub manage_penalties: bool,
+        #[pyo3(get)]
+        pub manage_notebooks: bool,
+    }
+
+    #[pymethods]
+    impl Privileges {
+        /// # alone
+        /// Function return's privileges for one person (without admin)
+        #[staticmethod]
+        pub fn alone() -> Self {
+            Self {
+                is_admin: false,
+                password: None,
+                manage_tasks: true,
+                complete_tasks: true,
+                manage_shop: true,
+                manage_penalties: true,
+                manage_notebooks: true,
+            }
+        }
     }
 }

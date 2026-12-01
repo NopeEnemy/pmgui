@@ -32,10 +32,35 @@ fn change_task_test() {
         data.tasks,
         vec![Task {
             name: "Task".to_string(),
-            state: true,
+            state: crate::pmguilib::TaskState::Completed,
             reward: 5
         }]
     );
+
+    assert_eq!(data.points, 5);
+}
+#[test]
+fn accept_task_test() {
+    let mut data = UserData::new();
+    data.privileges.complete_tasks = false;
+    data.add_task("Task", 5);
+    assert!(!data.change_task(3));
+    assert!(data.change_task(0));
+
+    assert_eq!(
+        data.tasks,
+        vec![Task {
+            name: "Task".to_string(),
+            state: crate::pmguilib::TaskState::Pending,
+            reward: 5
+        }]
+    );
+
+    assert!(!data.accept_task(0));
+
+    data.privileges.is_admin = true;
+
+    assert!(data.accept_task(0));
 
     assert_eq!(data.points, 5);
 }
